@@ -1,158 +1,242 @@
+from database.connection import get_connection
 
-# Course Database
 
-courses = [
-    {
-        "id": 1,
-        "name": "Statistics for Beginners",
-        "skill": "Statistics",
-        "difficulty": "Beginner",
-        "duration": 5,
-        "description": "Learn basic statistics, mean, median, mode and probability."
-    },
-    {
-        "id": 2,
-        "name": "Advanced Statistics",
-        "skill": "Statistics",
-        "difficulty": "Advanced",
-        "duration": 10,
-        "description": "Learn advanced statistical methods and data analysis."
-    },
-    {
-        "id": 3,
-        "name": "Power BI Fundamentals",
-        "skill": "Power BI",
-        "difficulty": "Beginner",
-        "duration": 8,
-        "description": "Learn dashboards, reports and data visualization."
-    },
-    {
-        "id": 4,
-        "name": "Advanced Power BI",
-        "skill": "Power BI",
-        "difficulty": "Advanced",
-        "duration": 12,
-        "description": "Learn advanced DAX, data modeling and reporting."
-    },
-    {
-        "id": 5,
-        "name": "Python Programming",
-        "skill": "Python",
-        "difficulty": "Beginner",
-        "duration": 10,
-        "description": "Learn Python programming from the basics."
-    },
-    {
-        "id": 6,
-        "name": "Advanced Python",
-        "skill": "Python",
-        "difficulty": "Advanced",
-        "duration": 15,
-        "description": "Learn advanced Python programming."
-    },
-    {
-        "id": 7,
-        "name": "SQL Fundamentals",
-        "skill": "SQL",
-        "difficulty": "Beginner",
-        "duration": 6,
-        "description": "Learn SQL queries and database operations."
-    },
-    {
-        "id": 8,
-        "name": "Machine Learning Basics",
-        "skill": "Machine Learning",
-        "difficulty": "Intermediate",
-        "duration": 12,
-        "description": "Understand machine learning algorithms."
-    },
-    {
-        "id": 9,
-        "name": "Data Visualization",
-        "skill": "Data Visualization",
-        "difficulty": "Intermediate",
-        "duration": 7,
-        "description": "Learn how to visualize and present data."
-    },
-    {
-        "id": 10,
-        "name": "Excel for Data Analysis",
-        "skill": "Excel",
-        "difficulty": "Beginner",
-        "duration": 5,
-        "description": "Learn Excel functions and data analysis."
+def _normalize_course_row(row):
+    """Normalize a DB course row to expose both canonical and legacy keys."""
+    duration = int(row["duration_hours"])
+    skill_label = row.get("skill_names") or row.get("skill_name") or "General"
+    skills_list = [s.strip() for s in skill_label.split(",") if s.strip()]
+
+    return {
+        "course_id": row["course_id"],
+        "id": row["course_id"],
+        "course_name": row["course_name"],
+        "name": row["course_name"],
+        "description": row["description"],
+        "difficulty": row["difficulty"],
+        "duration_hours": duration,
+        "duration": duration,
+        "skill": skill_label,
+        "skills": skills_list,
     }
-]
 
 
-# Get all available courses
+# ==========================================
+# COURSE CATALOGUE (MySQL-backed)
+# ==========================================
 
 def get_all_courses():
-    return courses
+    """Fetch the complete course catalogue mapped to skills from MySQL."""
+    connection = get_connection()
+    if connection is None:
+        return []
+
+    cursor = connection.cursor(dictionary=True)
+    try:
+        query = """
+            SELECT
+                c.course_id,
+                c.course_name,
+                c.description,
+                c.difficulty,
+                c.duration_hours,
+                GROUP_CONCAT(s.skill_name ORDER BY s.skill_name SEPARATOR ', ') AS skill_names
+            FROM courses c
+            LEFT JOIN course_skills cs ON c.course_id = cs.course_id
+            LEFT JOIN skills s ON cs.skill_id = s.skill_id
+            GROUP BY c.course_id, c.course_name, c.description, c.difficulty, c.duration_hours
+            ORDER BY c.course_name
+        """
+        cursor.execute(query)
+        rows = cursor.fetchall()
+        return [_normalize_course_row(row) for row in rows]
+    except Exception:
+        return []
+    finally:
+        cursor.close()
+        connection.close()
 
 
-# Recommend courses based on missing skills
+# ==========================================
+# RECOMMENDATIONS (MySQL-backed)
+# ==========================================
 
-def recommend_courses(missing_skills):
+def recommend_courses(missing_skills, learner_id=None):
+    """Recommend courses mapped to the learner's missing skills."""
+    cleaned = []
+    seen = set()
+    for skill in missing_skills or []:
+        if skill and skill.strip():
+            key = skill.strip().lower()
+            if key not in seen:
+                seen.add(key)
+                cleaned.append(key)
 
-    recommended = []
+    if not cleaned:
+        return []
 
-    for skill in missing_skills:
+    connection = get_connection()
+    if connection is None:
+        return []
 
-        for course in courses:
+    cursor = connection.cursor(dictionary=True)
+    try:
+        placeholders = ", ".join(["%s"] * len(cleaned))
+        query = f"""
+            SELECT
+                c.course_id,
+                c.course_name,
+                c.description,
+                c.difficulty,
+                c.duration_hours,
+                GROUP_CONCAT(DISTINCT s.skill_name ORDER BY s.skill_name SEPARATOR ', ') AS skill_names
+            FROM courses c
+            JOIN course_skills cs ON c.course_id = cs.course_id
+            JOIN skills s ON cs.skill_id = s.skill_id
+            WHERE LOWER(s.skill_name) IN ({placeholders})
+            GROUP BY c.course_id, c.course_name, c.description, c.difficulty, c.duration_hours
+            ORDER BY
+                FIELD(c.difficulty, 'Beginner', 'Intermediate', 'Advanced'),
+                c.duration_hours ASC,
+                c.course_name ASC
+        """
+        cursor.execute(query, tuple(cleaned))
+        courses = [_normalize_course_row(row) for row in cursor.fetchall()]
 
-            if course["skill"].lower() == skill.lower():
+        if learner_id is not None:
+            enrolled_map = get_learner_enrollment_status_map(learner_id)
+            for course in courses:
+                course["enrollment_status"] = enrolled_map.get(course["course_id"])
 
-                recommended.append(course)
+        return courses
+    except Exception:
+        return []
+    finally:
+        cursor.close()
+        connection.close()
 
-    return recommended
+
+# ==========================================
+# ENROLLMENT MANAGEMENT
+# ==========================================
+
+def get_learner_enrollment_status_map(learner_id):
+    """Return {course_id: status} for all courses a learner is enrolled in."""
+    connection = get_connection()
+    if connection is None:
+        return {}
+
+    cursor = connection.cursor(dictionary=True)
+    try:
+        cursor.execute(
+            """
+            SELECT course_id, status
+            FROM enrollments
+            WHERE learner_id = %s
+            """,
+            (learner_id,)
+        )
+        return {row["course_id"]: row["status"] for row in cursor.fetchall()}
+    except Exception:
+        return {}
+    finally:
+        cursor.close()
+        connection.close()
 
 
-# Filter courses based on difficulty
+def get_enrolled_course_ids(learner_id):
+    """Return set of course_ids already enrolled by the learner."""
+    return set(get_learner_enrollment_status_map(learner_id).keys())
+
+
+def enroll_in_course(learner_id, course_id):
+    """Enroll a learner in a course while preventing duplicate enrollments."""
+    connection = get_connection()
+    if connection is None:
+        return False, "Database connection failed."
+
+    cursor = connection.cursor(dictionary=True)
+    try:
+        # Verify course exists
+        cursor.execute(
+            "SELECT course_id, course_name FROM courses WHERE course_id = %s",
+            (course_id,)
+        )
+        course = cursor.fetchone()
+        if course is None:
+            return False, "Selected course was not found."
+
+        # Check for existing enrollment (prevents duplicate active enrollments)
+        cursor.execute(
+            """
+            SELECT enrollment_id, status
+            FROM enrollments
+            WHERE learner_id = %s AND course_id = %s
+            """,
+            (learner_id, course_id)
+        )
+        existing = cursor.fetchone()
+        if existing is not None:
+            if existing["status"] == "Completed":
+                return False, f"You have already completed '{course['course_name']}'."
+            return False, f"You are already enrolled in '{course['course_name']}'."
+
+        cursor.execute(
+            """
+            INSERT INTO enrollments (learner_id, course_id, progress_percent, status)
+            VALUES (%s, %s, 0, 'In Progress')
+            """,
+            (learner_id, course_id)
+        )
+        connection.commit()
+        return True, f"Successfully enrolled in '{course['course_name']}'!"
+
+    except Exception as error:
+        if connection.is_connected():
+            connection.rollback()
+        if getattr(error, "errno", None) == 1062:
+            return False, "You are already enrolled in this course."
+        return False, f"Enrollment failed: {error}"
+    finally:
+        cursor.close()
+        connection.close()
+
+
+# ==========================================
+# FILTERING & LEARNING PATH HELPERS
+# ==========================================
 
 def filter_courses(course_list, difficulty):
+    """Filter a list of course dicts by difficulty level."""
+    if not difficulty or difficulty == "All":
+        return list(course_list)
 
-    if difficulty == "All":
-        return course_list
+    return [
+        course for course in course_list
+        if course.get("difficulty") == difficulty
+    ]
 
-    filtered = []
-
-    for course in course_list:
-
-        if course["difficulty"] == difficulty:
-            filtered.append(course)
-
-    return filtered
-
-
-# Generate personalized learning path
 
 def generate_learning_path(recommended_courses):
-
+    """Sort recommended courses from Beginner -> Advanced and shortest first."""
     difficulty_order = {
         "Beginner": 1,
         "Intermediate": 2,
-        "Advanced": 3
+        "Advanced": 3,
     }
 
-    learning_path = sorted(
+    return sorted(
         recommended_courses,
         key=lambda course: (
-            difficulty_order[course["difficulty"]],
-            course["duration"]
+            difficulty_order.get(course.get("difficulty"), 99),
+            course.get("duration_hours", course.get("duration", 0)),
         )
     )
 
-    return learning_path
-
-
-# Calculate total learning duration
 
 def calculate_total_duration(course_list):
-
-    total = 0
-
-    for course in course_list:
-        total += course["duration"]
-
-    return total
+    """Calculate total duration in hours across the given course list."""
+    return sum(
+        course.get("duration_hours", course.get("duration", 0))
+        for course in course_list
+    )
