@@ -1,331 +1,233 @@
-
 import streamlit as st
 
+from modules.auth_ui import require_login
 from modules.learner import (
-    register_learner,
-    authenticate_learner,
-    get_learner_profile,
-    update_learner_profile,
-    get_job_roles,
-    get_learner_skills,
+    VALID_EXPERIENCE_LEVELS,
+    VALID_PROFICIENCY_LEVELS,
     add_learner_skill,
+    get_available_skills,
+    get_job_roles,
+    get_learner_profile,
+    get_learner_skills,
+    remove_learner_skill,
+    update_learner_profile,
     update_skill_level,
-    remove_learner_skill
 )
 
+st.title("👤 Learner Management")
+st.caption("Manage your learner profile, current skills, and target career role.")
+
+learner = require_login(page_key="profile")
+learner_id = learner["learner_id"]
+
+profile = get_learner_profile(learner_id)
+if profile is None:
+    st.error("Unable to load learner profile. Please check your database connection or log in again.")
+    st.stop()
+
+st.success(f"Signed in as **{profile['full_name']}** ({profile['email']})")
 
 # ==========================================
-# PAGE CONFIGURATION
+# PROFILE DETAILS & TARGET JOB ROLE
 # ==========================================
 
-st.title("👨‍🎓 Learner Management")
-st.caption("Manage your learner profile, skills and career goals.")
+st.subheader("📝 My Profile")
 
-# Initialize session state
-if "learner" not in st.session_state:
-    st.session_state.learner = None
+roles = get_job_roles()
+role_names = [role["role_name"] for role in roles]
+role_ids = [role["role_id"] for role in roles]
 
+current_role_index = 0
+if profile.get("target_role_id") in role_ids:
+    current_role_index = role_ids.index(profile["target_role_id"]) + 1
 
-# ==========================================
-# REGISTRATION AND LOGIN
-# ==========================================
+current_exp = profile.get("experience_level") or "Beginner"
+exp_index = (
+    list(VALID_EXPERIENCE_LEVELS).index(current_exp)
+    if current_exp in VALID_EXPERIENCE_LEVELS
+    else 0
+)
 
-if st.session_state.learner is None:
+with st.form("profile_form"):
+    col1, col2 = st.columns(2)
+    with col1:
+        updated_name = st.text_input("Full Name", value=profile["full_name"])
+        st.text_input("Email Address", value=profile["email"], disabled=True)
 
-    register_tab, login_tab = st.tabs(
-        ["📝 Register", "🔐 Login"]
-    )
-
-    # REGISTRATION
-    with register_tab:
-
-        st.subheader("Create Learner Account")
-
-        with st.form("registration_form"):
-
-            full_name = st.text_input("Full Name")
-            email = st.text_input("Email Address")
-            password = st.text_input(
-                "Password",
-                type="password"
-            )
-            confirm_password = st.text_input(
-                "Confirm Password",
-                type="password"
-            )
-
-            register_button = st.form_submit_button(
-                "Create Account",
-                use_container_width=True
-            )
-
-            if register_button:
-
-                if not full_name.strip() or not email.strip():
-                    st.error("Please enter your name and email.")
-
-                elif password != confirm_password:
-                    st.error("Passwords do not match.")
-
-                else:
-                    success, message = register_learner(
-                        full_name,
-                        email,
-                        password
-                    )
-
-                    if success:
-                        st.success(message)
-                    else:
-                        st.error(message)
-
-    # LOGIN
-    with login_tab:
-
-        st.subheader("Learner Login")
-
-        with st.form("login_form"):
-
-            email = st.text_input("Email Address")
-            password = st.text_input(
-                "Password",
-                type="password"
-            )
-
-            login_button = st.form_submit_button(
-                "Login",
-                use_container_width=True
-            )
-
-            if login_button:
-
-                learner = authenticate_learner(
-                    email,
-                    password
-                )
-
-                if learner:
-                    st.session_state.learner = learner
-                    st.success("Login successful!")
-                    st.rerun()
-
-                else:
-                    st.error("Invalid email or password.")
-
-
-# ==========================================
-# LEARNER DASHBOARD
-# ==========================================
-
-else:
-
-    learner_id = st.session_state.learner["learner_id"]
-
-    profile = get_learner_profile(learner_id)
-
-    if profile is None:
-        st.error("Unable to load learner profile.")
-
-        if st.button("Logout"):
-            st.session_state.learner = None
-            st.rerun()
-
-        st.stop()
-
-    st.success(
-        f"Welcome, {profile['full_name']}!"
-    )
-
-    # Logout
-    if st.button("Logout", key="logout_button"):
-        st.session_state.learner = None
-        st.rerun()
-
-    st.divider()
-
-    # ======================================
-    # PROFILE INFORMATION
-    # ======================================
-
-    st.subheader("👤 My Profile")
-
-    with st.form("profile_form"):
-
-        updated_name = st.text_input(
-            "Full Name",
-            value=profile["full_name"]
-        )
-
-        st.text_input(
-            "Email Address",
-            value=profile["email"],
-            disabled=True
-        )
-
-        roles = get_job_roles()
-
-        role_names = [
-            role["role_name"] for role in roles
-        ]
-
-        role_ids = [
-            role["role_id"] for role in roles
-        ]
-
-        current_role_index = 0
-
-        if profile["target_role_id"] in role_ids:
-            current_role_index = (
-                role_ids.index(profile["target_role_id"]) + 1
-            )
-
+    with col2:
         selected_role = st.selectbox(
             "Target Job Role",
             options=["Not Selected"] + role_names,
-            index=current_role_index
+            index=current_role_index,
+        )
+        experience_level = st.selectbox(
+            "Experience Level",
+            options=list(VALID_EXPERIENCE_LEVELS),
+            index=exp_index,
         )
 
-        save_profile = st.form_submit_button(
-            "Save Profile"
-        )
+    bio = st.text_area(
+        "Short Bio / Career Goal",
+        value=profile.get("bio") or "",
+        placeholder="Briefly describe your background and career objective...",
+        height=90,
+    )
 
-        if save_profile:
+    save_profile = st.form_submit_button("Save Profile", type="primary")
 
-            if not updated_name.strip():
-                st.error("Name cannot be empty.")
+    if save_profile:
+        if not updated_name.strip():
+            st.error("Full name cannot be empty.")
+        else:
+            target_role_id = None
+            if selected_role != "Not Selected":
+                target_role_id = role_ids[role_names.index(selected_role)]
 
+            success = update_learner_profile(
+                learner_id,
+                updated_name,
+                target_role_id,
+                bio=bio,
+                experience_level=experience_level,
+            )
+
+            if success:
+                st.session_state.learner["full_name"] = updated_name.strip()
+                st.session_state.learner["target_role_id"] = target_role_id
+                st.session_state.missing_skills = []
+                st.session_state.last_skill_gap = None
+                st.success("Profile updated successfully!")
+                st.rerun()
             else:
-                target_role_id = None
+                st.error("Profile update failed. Please try again.")
 
-                if selected_role != "Not Selected":
-                    target_role_id = role_ids[
-                        role_names.index(selected_role)
-                    ]
+if profile.get("role_name"):
+    st.info(
+        f"🎯 **Target Role:** {profile['role_name']}"
+        + (f" — {profile['role_description']}" if profile.get("role_description") else "")
+    )
+else:
+    st.warning("Select a **Target Job Role** above so we can analyze your skill gaps.")
 
-                success = update_learner_profile(
-                    learner_id,
-                    updated_name,
-                    target_role_id
-                )
+st.divider()
 
-                if success:
-                    st.success("Profile updated successfully!")
+# ==========================================
+# CURRENT SKILLS LIST (VIEW / DELETE)
+# ==========================================
+
+st.subheader("💻 My Current Skills")
+
+skills = get_learner_skills(learner_id)
+
+if skills:
+    for skill in skills:
+        col1, col2, col3 = st.columns([3, 2, 1])
+        with col1:
+            st.write(f"**{skill['skill_name']}**")
+            if skill.get("category"):
+                st.caption(skill["category"])
+        with col2:
+            st.write(skill["proficiency_level"])
+        with col3:
+            if st.button("🗑️ Delete", key=f"remove_{skill['skill_id']}"):
+                if remove_learner_skill(learner_id, skill["skill_id"]):
+                    st.session_state.missing_skills = []
+                    st.session_state.last_skill_gap = None
+                    st.success(f"Removed '{skill['skill_name']}'.")
                     st.rerun()
                 else:
-                    st.error("Profile update failed.")
+                    st.error("Unable to remove skill.")
+else:
+    st.info("You haven't added any skills yet. Add your existing skills below.")
 
-    st.divider()
+st.divider()
 
-    # ======================================
-    # SKILL MANAGEMENT
-    # ======================================
+# ==========================================
+# ADD & UPDATE SKILLS
+# ==========================================
 
-    st.subheader("💻 My Current Skills")
+add_col, edit_col = st.columns(2)
 
-    skills = get_learner_skills(learner_id)
-
-    if skills:
-
-        for skill in skills:
-
-            col1, col2, col3 = st.columns(
-                [3, 2, 1]
-            )
-
-            with col1:
-                st.write(f"**{skill['skill_name']}**")
-
-            with col2:
-                st.caption(
-                    skill["proficiency_level"]
-                )
-
-            with col3:
-                if st.button(
-                    "🗑️",
-                    key=f"remove_{skill['skill_id']}"
-                ):
-
-                    success = remove_learner_skill(
-                        learner_id,
-                        skill["skill_id"]
-                    )
-
-                    if success:
-                        st.success("Skill removed.")
-                        st.rerun()
-                    else:
-                        st.error("Unable to remove skill.")
-
-    else:
-        st.info("You haven't added any skills yet.")
-
-    # Add new skill
+with add_col:
     st.markdown("### ➕ Add New Skill")
 
+    available_skills = get_available_skills()
+    existing_skill_names = {s["skill_name"].lower() for s in skills}
+    skill_options = [
+        s["skill_name"]
+        for s in available_skills
+        if s["skill_name"].lower() not in existing_skill_names
+    ]
+
     with st.form("add_skill_form"):
-
-        skill_name = st.text_input(
-            "Skill Name",
-            placeholder="Example: Python, SQL, Statistics"
+        selected_preset = st.selectbox(
+            "Choose from Catalogue",
+            options=["-- Custom skill --"] + skill_options,
         )
-
+        custom_skill_name = st.text_input(
+            "Or Enter a Custom Skill",
+            placeholder="Example: Python, SQL, Statistics",
+        )
         proficiency = st.selectbox(
             "Proficiency Level",
-            ["Beginner", "Intermediate", "Advanced"]
+            options=list(VALID_PROFICIENCY_LEVELS),
         )
-
-        add_button = st.form_submit_button(
-            "Add Skill"
-        )
+        add_button = st.form_submit_button("Add Skill", width="stretch")
 
         if add_button:
-
-            success, message = add_learner_skill(
-                learner_id,
-                skill_name,
-                proficiency
+            skill_to_add = (
+                custom_skill_name.strip()
+                if selected_preset == "-- Custom skill --"
+                else selected_preset
             )
-
-            if success:
-                st.success(message)
-                st.rerun()
+            if not skill_to_add:
+                st.error("Select a skill from the catalogue or type a custom skill name.")
             else:
-                st.error(message)
+                success, message = add_learner_skill(
+                    learner_id,
+                    skill_to_add,
+                    proficiency,
+                )
+                if success:
+                    st.session_state.missing_skills = []
+                    st.session_state.last_skill_gap = None
+                    st.success(message)
+                    st.rerun()
+                else:
+                    st.error(message)
 
-    # Update proficiency
-    st.markdown("### ✏️ Update Skill Level")
+with edit_col:
+    st.markdown("### ✏️ Update Skill Proficiency")
 
     if skills:
-
-        selected_skill = st.selectbox(
-            "Select Skill",
-            options=skills,
-            format_func=lambda skill: skill["skill_name"]
-        )
-
-        new_level = st.selectbox(
-            "New Proficiency Level",
-            ["Beginner", "Intermediate", "Advanced"],
-            key="new_proficiency"
-        )
-
-        if st.button("Update Skill Level"):
-
-            success = update_skill_level(
-                learner_id,
-                selected_skill["skill_id"],
-                new_level
+        with st.form("update_skill_form"):
+            selected_skill = st.selectbox(
+                "Select Skill",
+                options=skills,
+                format_func=lambda skill: f"{skill['skill_name']} ({skill['proficiency_level']})",
             )
+            current_level_index = list(VALID_PROFICIENCY_LEVELS).index(
+                selected_skill["proficiency_level"]
+            )
+            new_level = st.selectbox(
+                "New Proficiency Level",
+                options=list(VALID_PROFICIENCY_LEVELS),
+                index=current_level_index,
+                key="new_proficiency",
+            )
+            update_btn = st.form_submit_button("Update Skill Level", width="stretch")
 
-            if success:
-                st.success("Skill level updated!")
-                st.rerun()
-            else:
-                st.error("No change made or update failed.")
+            if update_btn:
+                if new_level == selected_skill["proficiency_level"]:
+                    st.info("That skill is already set to this proficiency level.")
+                elif update_skill_level(learner_id, selected_skill["skill_id"], new_level):
+                    st.success(f"Updated '{selected_skill['skill_name']}' to {new_level}.")
+                    st.rerun()
+                else:
+                    st.error("Unable to update skill level.")
+    else:
+        st.info("Add a skill first to edit its proficiency level.")
 
-    st.divider()
-
-    st.caption(
-        "Smart Learning Management & Skill Recommendation Platform"
-    )
+st.divider()
+if st.button("Next: Analyze Skill Gap →", type="primary"):
+    st.switch_page("pages/2_Skill_Gap.py")
